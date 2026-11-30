@@ -42,8 +42,8 @@
     "devDependencies": {
         "@eslint/js": "^10.0.1",
         "@microsoft/eslint-formatter-sarif": "^3.1.0",
-        "@types/node": "^26.6.10",
-        "eslint": "^10.15.0",
+        "@types/node": "^26.6.11",
+        "eslint": "^10.16.0",
         "globals": "^17.14.0",
         "prettier": "^3.10.1",
         "tsup": "^9.0.0",
