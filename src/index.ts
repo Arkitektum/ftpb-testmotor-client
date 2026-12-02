@@ -4,7 +4,9 @@ export type {
     TestmotorClient,
     TestmotorClientOptions,
     TestmotorFetch,
+    TestmotorFormXmlOptions,
     TestmotorHttpResponse,
+    TestmotorLang,
     TestmotorRequest,
     TestmotorXmlFile
 } from "./testmotorClient.ts";

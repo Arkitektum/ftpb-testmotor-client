@@ -72,9 +72,31 @@ describe("fetchApps", () => {
         const client = createTestmotorClient({ baseUrl: HOST, fetch: transport });
 
         assert.deepEqual(await client.fetchApps(), [
-            { appId: "dibk/fa-v5", org: "dibk", appName: "fa-v5", mainFormId: "FA" },
-            { appId: "dibk/an-v2", org: "dibk", appName: "an-v2", mainFormId: "AN" }
+            { appId: "dibk/fa-v5", org: "dibk", appName: "fa-v5", mainFormId: "FA", supportsNynorsk: false },
+            { appId: "dibk/an-v2", org: "dibk", appName: "an-v2", mainFormId: "AN", supportsNynorsk: false }
         ]);
+    });
+
+    it("says which apps keep Nynorsk examples, and only when the testmotor says so plainly", async () => {
+        const { transport } = stub({
+            "/api/altinn-app": [
+                { appId: "dat/byggesak-samtykke-v3", mainFormId: "ArbeidstilsynetSamtykkeSoknad", supportsNynorsk: true },
+                { appId: "dibk/fa-v5", mainFormId: "FA", supportsNynorsk: false },
+                { appId: "dibk/an-v2", mainFormId: "AN", supportsNynorsk: "true" },
+                { appId: "dibk/ig-v3", mainFormId: "IG" }
+            ]
+        });
+        const client = createTestmotorClient({ baseUrl: HOST, fetch: transport });
+
+        assert.deepEqual(
+            (await client.fetchApps()).map((app) => [app.appId, app.supportsNynorsk]),
+            [
+                ["dat/byggesak-samtykke-v3", true],
+                ["dibk/fa-v5", false],
+                ["dibk/an-v2", false],
+                ["dibk/ig-v3", false]
+            ]
+        );
     });
 
     it("keeps two apps that share a data type apart", async () => {
@@ -104,8 +126,8 @@ describe("fetchApps", () => {
         const client = createTestmotorClient({ baseUrl: HOST, fetch: transport });
 
         assert.deepEqual(await client.fetchApps(), [
-            { appId: "dibk/et-v4", org: "dibk", appName: "et-v4", mainFormId: "ET" },
-            { appId: "hb/et-v4", org: "hb", appName: "et-v4", mainFormId: "ET" }
+            { appId: "dibk/et-v4", org: "dibk", appName: "et-v4", mainFormId: "ET", supportsNynorsk: false },
+            { appId: "hb/et-v4", org: "hb", appName: "et-v4", mainFormId: "ET", supportsNynorsk: false }
         ]);
     });
 
@@ -119,8 +141,8 @@ describe("fetchApps", () => {
         const client = createTestmotorClient({ baseUrl: HOST, fetch: transport });
 
         assert.deepEqual(await client.fetchApps(), [
-            { appId: "hb/et-v4", org: "hb", appName: "et-v4", mainFormId: "ET" },
-            { appId: "dibk/an-v2", org: "dibk", appName: "an-v2", mainFormId: "AN" }
+            { appId: "hb/et-v4", org: "hb", appName: "et-v4", mainFormId: "ET", supportsNynorsk: false },
+            { appId: "dibk/an-v2", org: "dibk", appName: "an-v2", mainFormId: "AN", supportsNynorsk: false }
         ]);
     });
 
@@ -259,6 +281,82 @@ describe("fetchFormXml", () => {
         await client.fetchFormXml("di?bk/fa#v5");
 
         assert.deepEqual(calls, [`${HOST}/api/xml/di%3Fbk/fa%23v5`]);
+    });
+
+    describe("in a language", () => {
+        it("asks for Nynorsk and answers the files the testmotor says are in Nynorsk", async () => {
+            const { calls, transport } = stub({
+                "/api/xml/dat/byggesak-samtykke-v3?lang=nn": { lang: "nn", isFallback: false, files: [{ name: "Standard_nn", contents: "<a/>" }] }
+            });
+            const client = createTestmotorClient({ baseUrl: HOST, fetch: transport });
+
+            assert.deepEqual(await client.fetchFormXml("dat/byggesak-samtykke-v3", { lang: "nn" }), [{ name: "Standard_nn", contents: "<a/>" }]);
+            assert.deepEqual(calls, [`${HOST}/api/xml/dat/byggesak-samtykke-v3?lang=nn`]);
+        });
+
+        it("asks for Bokmål by name when told to", async () => {
+            const { calls, transport } = stub({
+                "/api/xml/dat/byggesak-samtykke-v3?lang=nb": { lang: "nb", isFallback: false, files: [{ name: "Standard", contents: "<a/>" }] }
+            });
+            const client = createTestmotorClient({ baseUrl: HOST, fetch: transport });
+
+            assert.deepEqual(await client.fetchFormXml("dat/byggesak-samtykke-v3", { lang: "nb" }), [{ name: "Standard", contents: "<a/>" }]);
+            assert.deepEqual(calls, [`${HOST}/api/xml/dat/byggesak-samtykke-v3?lang=nb`]);
+        });
+
+        it("answers nothing when the testmotor falls back to Bokmål", async () => {
+            const { transport } = stub({
+                "/api/xml/dat/byggesak-samtykke-v3?lang=nn": { lang: "nb", isFallback: true, files: [{ name: "Standard", contents: "<a/>" }] }
+            });
+            const client = createTestmotorClient({ baseUrl: HOST, fetch: transport });
+
+            assert.deepEqual(await client.fetchFormXml("dat/byggesak-samtykke-v3", { lang: "nn" }), []);
+        });
+
+        it("answers nothing for an app without Nynorsk, though the testmotor does not call its Bokmål a fallback", async () => {
+            const { transport } = stub({ "/api/xml/dibk/fa-v5?lang=nn": xmlFiles([{ name: "Standard", contents: "<a/>" }]) });
+            const client = createTestmotorClient({ baseUrl: HOST, fetch: transport });
+
+            assert.deepEqual(await client.fetchFormXml("dibk/fa-v5", { lang: "nn" }), []);
+        });
+
+        it("answers nothing for an answer that does not say which language it is in", async () => {
+            const { transport } = stub({ "/api/xml/dibk/fa-v5?lang=nn": { files: [{ name: "Standard", contents: "<a/>" }] } });
+            const client = createTestmotorClient({ baseUrl: HOST, fetch: transport });
+
+            assert.deepEqual(await client.fetchFormXml("dibk/fa-v5", { lang: "nn" }), []);
+        });
+
+        it("still refuses an answer without a list of files", async () => {
+            const { transport } = stub({ "/api/xml/dibk/fa-v5?lang=nn": { lang: "nn", isFallback: false } });
+            const client = createTestmotorClient({ baseUrl: HOST, fetch: transport });
+
+            await assert.rejects(
+                () => client.fetchFormXml("dibk/fa-v5", { lang: "nn" }),
+                /\/api\/xml\/dibk\/fa-v5\?lang=nn did not answer an object with a list of files/
+            );
+        });
+
+        for (const lang of ["en", "NN", "", "nn&x=1"]) {
+            it(`refuses "${lang}" without asking`, async () => {
+                const { calls, transport } = stub({});
+                const client = createTestmotorClient({ baseUrl: HOST, fetch: transport });
+
+                await assert.rejects(
+                    () => client.fetchFormXml("dibk/fa-v5", { lang: lang as "nn" }),
+                    /is not a language the testmotor keeps example files in/
+                );
+                assert.deepEqual(calls, []);
+            });
+        }
+
+        it("still refuses an app id that is not of the form {org}/{appName} without asking", async () => {
+            const { calls, transport } = stub({});
+            const client = createTestmotorClient({ baseUrl: HOST, fetch: transport });
+
+            await assert.rejects(() => client.fetchFormXml("fa-v5", { lang: "nn" }), /is not an app id of the form/);
+            assert.deepEqual(calls, []);
+        });
     });
 
     for (const appId of ["fa-v5", "dibk/fa/v5", "dibk/", "/fa-v5", "../altinn-app", "dibk/..", "./fa-v5", ""]) {
@@ -522,6 +620,21 @@ describe("reusing answers", () => {
         assert.equal(calls.length, 2);
     });
 
+    it("keeps each language's files apart, and Bokmål asked for by name apart from Bokmål by default", async () => {
+        const { calls, transport } = stub({
+            "/api/xml/dat/byggesak-samtykke-v3": xmlFiles([{ name: "Standard", contents: "<a/>" }]),
+            "/api/xml/dat/byggesak-samtykke-v3?lang=nb": xmlFiles([{ name: "Standard", contents: "<a/>" }]),
+            "/api/xml/dat/byggesak-samtykke-v3?lang=nn": { lang: "nn", isFallback: false, files: [{ name: "Standard_nn", contents: "<b/>" }] }
+        });
+        const client = createTestmotorClient({ baseUrl: HOST, fetch: transport });
+
+        assert.equal((await client.fetchFormXml("dat/byggesak-samtykke-v3"))[0]?.name, "Standard");
+        assert.equal((await client.fetchFormXml("dat/byggesak-samtykke-v3", { lang: "nn" }))[0]?.name, "Standard_nn");
+        assert.equal((await client.fetchFormXml("dat/byggesak-samtykke-v3", { lang: "nb" }))[0]?.name, "Standard");
+        assert.equal((await client.fetchFormXml("dat/byggesak-samtykke-v3", { lang: "nn" }))[0]?.name, "Standard_nn");
+        assert.equal(calls.length, 3);
+    });
+
     it("reuses each subform file by its name, though they all share one URL", async () => {
         const list = "/api/attachment/dibk/disp-v1";
         const file = "/api/attachment/dibk/disp-v1/DispensasjonssoeknadDataV1";
@@ -782,7 +895,7 @@ describe("the built-in transport's size limit", () => {
         globalThis.fetch = (async () => ({ ok: true, status: 200, statusText: "OK", text: async () => appsJson })) as unknown as typeof fetch;
 
         assert.deepEqual(await createTestmotorClient({ baseUrl: HOST }).fetchApps(), [
-            { appId: "dibk/fa-v5", org: "dibk", appName: "fa-v5", mainFormId: "FA" }
+            { appId: "dibk/fa-v5", org: "dibk", appName: "fa-v5", mainFormId: "FA", supportsNynorsk: false }
         ]);
     });
 
@@ -796,7 +909,7 @@ describe("the built-in transport's size limit", () => {
         })) as unknown as typeof fetch;
 
         assert.deepEqual(await createTestmotorClient({ baseUrl: HOST }).fetchApps(), [
-            { appId: "dibk/fa-v5", org: "dibk", appName: "fa-v5", mainFormId: "FA" }
+            { appId: "dibk/fa-v5", org: "dibk", appName: "fa-v5", mainFormId: "FA", supportsNynorsk: false }
         ]);
     });
 
@@ -846,7 +959,9 @@ describe("the built-in transport's size limit", () => {
         globalThis.fetch = (async () => new Response(appsJson, { status: 200 })) as typeof fetch;
         const client = createTestmotorClient({ baseUrl: HOST, maxBodyBytes: new TextEncoder().encode(appsJson).byteLength });
 
-        assert.deepEqual(await client.fetchApps(), [{ appId: "dibk/fa-v5", org: "dibk", appName: "fa-v5", mainFormId: "FA" }]);
+        assert.deepEqual(await client.fetchApps(), [
+            { appId: "dibk/fa-v5", org: "dibk", appName: "fa-v5", mainFormId: "FA", supportsNynorsk: false }
+        ]);
     });
 
     it("keeps a character whose bytes arrive in two chunks", async () => {
@@ -865,7 +980,7 @@ describe("the built-in transport's size limit", () => {
             )) as typeof fetch;
 
         assert.deepEqual(await createTestmotorClient({ baseUrl: HOST }).fetchApps(), [
-            { appId: "dibk/føre-v1", org: "dibk", appName: "føre-v1", mainFormId: "FØ" }
+            { appId: "dibk/føre-v1", org: "dibk", appName: "føre-v1", mainFormId: "FØ", supportsNynorsk: false }
         ]);
     });
 
@@ -881,7 +996,7 @@ describe("the built-in transport's size limit", () => {
         globalThis.fetch = (async () => new Response(appsJson, { status: 200, headers: { "content-length": "999999999" } })) as typeof fetch;
 
         assert.deepEqual(await createTestmotorClient({ baseUrl: HOST, maxBodyBytes: 0 }).fetchApps(), [
-            { appId: "dibk/fa-v5", org: "dibk", appName: "fa-v5", mainFormId: "FA" }
+            { appId: "dibk/fa-v5", org: "dibk", appName: "fa-v5", mainFormId: "FA", supportsNynorsk: false }
         ]);
     });
 });
@@ -935,6 +1050,8 @@ describe("the transport it falls back on", () => {
             })) as typeof fetch;
         const client = createTestmotorClient({ baseUrl: HOST });
 
-        assert.deepEqual(await client.fetchApps(), [{ appId: "dibk/fa-v5", org: "dibk", appName: "fa-v5", mainFormId: "FA" }]);
+        assert.deepEqual(await client.fetchApps(), [
+            { appId: "dibk/fa-v5", org: "dibk", appName: "fa-v5", mainFormId: "FA", supportsNynorsk: false }
+        ]);
     });
 });

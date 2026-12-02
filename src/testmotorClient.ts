@@ -6,7 +6,7 @@
  * Four endpoints are used, all open, none carrying a token:
  *
  *     GET {baseUrl}/api/altinn-app                                the apps it holds data for, and each one's main form data type
- *     GET {baseUrl}/api/xml/{org}/{appName}                       that app's example files, contents and all, as `{ lang, isFallback, files }`
+ *     GET {baseUrl}/api/xml/{org}/{appName}[?lang=nn]             that app's example files, contents and all, as `{ lang, isFallback, files }`
  *     GET {baseUrl}/api/attachment/{org}/{appName}                that app's attachment types, each with the names of its predefined files
  *     GET {baseUrl}/api/attachment/{org}/{appName}/{dataType}     one predefined file, named by a `fileName` request header, answered as the file itself
  *
@@ -29,6 +29,21 @@ export interface TestmotorApp {
      * Not unique. `fa-v3` and `fa-v5` are both filed under `FA` and hold different data, so the app id is the key that identifies example data and the data type alone is not.
      */
     mainFormId: string;
+    /** Whether the testmotor keeps Nynorsk example files for this app's main form, which `fetchFormXml` answers when asked for `lang: "nn"`. Its subforms have Bokmål files only. */
+    supportsNynorsk: boolean;
+}
+
+/** The languages the testmotor keeps example files in: Bokmål and Nynorsk. */
+export type TestmotorLang = "nb" | "nn";
+
+/** How `fetchFormXml` is asked. */
+export interface TestmotorFormXmlOptions {
+    /**
+     * Which language's files to answer. Without it the testmotor answers the Bokmål ones, as it always has.
+     *
+     * With it, only files in that language are answered. The testmotor answers Bokmål for an app with no files in the language asked for, and those are left out rather than passed on as something they are not.
+     */
+    lang?: TestmotorLang;
 }
 
 /** One example file as the testmotor answers it. */
@@ -102,9 +117,9 @@ export interface TestmotorClient {
     /**
      * One app's example form files, in the order the testmotor answers them. Empty when it holds none.
      *
-     * `appId` is `{org}/{appName}`, as `fetchApps` answers it. Anything else is refused without a request.
+     * `appId` is `{org}/{appName}`, as `fetchApps` answers it. Anything else is refused without a request, as is a `lang` other than "nb" or "nn".
      */
-    fetchFormXml(appId: string): Promise<TestmotorXmlFile[]>;
+    fetchFormXml(appId: string, options?: TestmotorFormXmlOptions): Promise<TestmotorXmlFile[]>;
     /**
      * One subform's predefined example files as one app holds them, in the order the testmotor lists them. Empty when the app holds none for that data type.
      *
@@ -405,17 +420,18 @@ export function createTestmotorClient(options: TestmotorClientOptions): Testmoto
     }
 
     /**
-     * The files one app's example endpoint answers.
+     * The files one app's example endpoint answers, in the language asked for.
      *
-     * The testmotor answers them wrapped, as `{ lang, isFallback, files }`, since it can serve a form's examples in Bokmål or Nynorsk. No `lang` is sent, so they are the Bokmål ones, and only the files are read.
+     * The testmotor answers them wrapped, as `{ lang, isFallback, files }`, since it can serve a form's examples in Bokmål or Nynorsk. Without a `lang` nothing is sent, and the files are the Bokmål ones whatever the answer says. With one, the files are kept only when the answer says they are in that language. That is read off `lang` rather than `isFallback`, because for an app without Nynorsk the testmotor answers Bokmål with `isFallback` false.
      */
-    function getXmlFiles(path: string): Promise<unknown[]> {
-        return cached(path, path, undefined, (url, body) => {
-            const files = typeof body === "object" && body !== null ? (body as { files?: unknown }).files : undefined;
-            if (!Array.isArray(files)) {
+    function getXmlFiles(path: string, lang: TestmotorLang | undefined): Promise<unknown[]> {
+        const query = lang === undefined ? path : `${path}?lang=${lang}`;
+        return cached(query, query, undefined, (url, body) => {
+            const answer = typeof body === "object" && body !== null ? (body as { files?: unknown; lang?: unknown }) : undefined;
+            if (!Array.isArray(answer?.files)) {
                 throw new Error(`${url} did not answer an object with a list of files.`);
             }
-            return files;
+            return lang === undefined || answer.lang === lang ? answer.files : [];
         });
     }
 
@@ -452,19 +468,25 @@ export function createTestmotorClient(options: TestmotorClientOptions): Testmoto
                 // The org and the app name are read off the id rather than off their own fields, so the three cannot disagree, and an id the other methods would refuse is not offered.
                 const parts = appId === null ? null : splitAppId(appId);
                 if (appId !== null && parts !== null && mainFormId !== null) {
-                    apps.push({ appId, ...parts, mainFormId });
+                    apps.push({ appId, ...parts, mainFormId, supportsNynorsk: (entry as { supportsNynorsk?: unknown }).supportsNynorsk === true });
                 }
             }
             return apps;
         },
 
-        async fetchFormXml(appId: string) {
+        async fetchFormXml(appId: string, options: TestmotorFormXmlOptions = {}) {
             // Deliberately not sorted. The share orders the files by a numeric prefix that has already been stripped by the time they arrive, so sorting the stems would put "Maksimumsversjon" ahead of "Minimumsversjon" by accident rather than by intent. The order they arrive in is the share's own, and the same order the testmotor's own interface offers.
             const path = appIdPath(appId);
             if (path === null) {
                 return notAnAppId(appId);
             }
-            const body = await getXmlFiles(`/api/xml/${path}`);
+            const { lang } = options;
+            if (lang !== undefined && lang !== "nb" && lang !== "nn") {
+                throw new Error(
+                    `"${String(lang)}" is not a language the testmotor keeps example files in, which are "nb" and "nn", so the testmotor was not asked.`
+                );
+            }
+            const body = await getXmlFiles(`/api/xml/${path}`, lang);
             // A file with no name cannot be labelled or selected, and one with no contents has nothing to convert, so neither is worth carrying further.
             const files: TestmotorXmlFile[] = [];
             for (const entry of body) {
