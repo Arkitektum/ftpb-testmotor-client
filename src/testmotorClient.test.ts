@@ -45,6 +45,11 @@ function attachmentStub(lists: Record<string, unknown>, files: Record<string, st
     return { calls, transport };
 }
 
+/** One app's example files as the xml endpoint answers them: wrapped, with the language they are in. */
+function xmlFiles(files: unknown[]) {
+    return { lang: "nb", isFallback: false, files };
+}
+
 /** One attachment type as the list answers it, with only the fields this client reads. */
 function attachmentType(id: string, fileNames: string[]) {
     return { id, predefined: fileNames.map((fileName) => ({ fileName, extension: ".xml" })) };
@@ -60,15 +65,15 @@ describe("fetchApps", () => {
     it("answers the apps the testmotor holds, in the order it gives them", async () => {
         const { transport } = stub({
             "/api/altinn-app": [
-                { appId: "fa-v5", mainFormId: "FA" },
-                { appId: "an-v2", mainFormId: "AN" }
+                { appId: "dibk/fa-v5", org: "dibk", appName: "fa-v5", mainFormId: "FA" },
+                { appId: "dibk/an-v2", org: "dibk", appName: "an-v2", mainFormId: "AN" }
             ]
         });
         const client = createTestmotorClient({ baseUrl: HOST, fetch: transport });
 
         assert.deepEqual(await client.fetchApps(), [
-            { appId: "fa-v5", mainFormId: "FA" },
-            { appId: "an-v2", mainFormId: "AN" }
+            { appId: "dibk/fa-v5", org: "dibk", appName: "fa-v5", mainFormId: "FA" },
+            { appId: "dibk/an-v2", org: "dibk", appName: "an-v2", mainFormId: "AN" }
         ]);
     });
 
@@ -76,26 +81,77 @@ describe("fetchApps", () => {
         // fa-v3 and fa-v5 are both filed under FA and hold different files, which is why the app id is the key.
         const { transport } = stub({
             "/api/altinn-app": [
-                { appId: "fa-v3", mainFormId: "FA" },
-                { appId: "fa-v5", mainFormId: "FA" }
+                { appId: "dibk/fa-v3", org: "dibk", appName: "fa-v3", mainFormId: "FA" },
+                { appId: "dibk/fa-v5", org: "dibk", appName: "fa-v5", mainFormId: "FA" }
             ]
         });
         const client = createTestmotorClient({ baseUrl: HOST, fetch: transport });
 
         assert.deepEqual(
             (await client.fetchApps()).map((app) => app.appId),
-            ["fa-v3", "fa-v5"]
+            ["dibk/fa-v3", "dibk/fa-v5"]
+        );
+    });
+
+    it("keeps two orgs' apps of the same name apart", async () => {
+        // dibk/et-v4 and hb/et-v4 are different apps, which is why the org is part of the id.
+        const { transport } = stub({
+            "/api/altinn-app": [
+                { appId: "dibk/et-v4", org: "dibk", appName: "et-v4", mainFormId: "ET" },
+                { appId: "hb/et-v4", org: "hb", appName: "et-v4", mainFormId: "ET" }
+            ]
+        });
+        const client = createTestmotorClient({ baseUrl: HOST, fetch: transport });
+
+        assert.deepEqual(await client.fetchApps(), [
+            { appId: "dibk/et-v4", org: "dibk", appName: "et-v4", mainFormId: "ET" },
+            { appId: "hb/et-v4", org: "hb", appName: "et-v4", mainFormId: "ET" }
+        ]);
+    });
+
+    it("reads the org and the app name off the app id, so they cannot disagree with it", async () => {
+        const { transport } = stub({
+            "/api/altinn-app": [
+                { appId: "hb/et-v4", org: "dibk", appName: "fa-v5", mainFormId: "ET" },
+                { appId: "dibk/an-v2", mainFormId: "AN" }
+            ]
+        });
+        const client = createTestmotorClient({ baseUrl: HOST, fetch: transport });
+
+        assert.deepEqual(await client.fetchApps(), [
+            { appId: "hb/et-v4", org: "hb", appName: "et-v4", mainFormId: "ET" },
+            { appId: "dibk/an-v2", org: "dibk", appName: "an-v2", mainFormId: "AN" }
+        ]);
+    });
+
+    it("drops an app id that is not of the form {org}/{appName}", async () => {
+        const { transport } = stub({
+            "/api/altinn-app": [
+                { appId: "dibk/fa-v5", mainFormId: "FA" },
+                { appId: "fa-v5", mainFormId: "BARE" },
+                { appId: "dibk/fa/v5", mainFormId: "THREE" },
+                { appId: "dibk/", mainFormId: "NO-NAME" },
+                { appId: "/fa-v5", mainFormId: "NO-ORG" },
+                { appId: "../xml", mainFormId: "DOTS" },
+                { appId: "dibk/.", mainFormId: "DOT" }
+            ]
+        });
+        const client = createTestmotorClient({ baseUrl: HOST, fetch: transport });
+
+        assert.deepEqual(
+            (await client.fetchApps()).map((app) => app.mainFormId),
+            ["FA"]
         );
     });
 
     it("drops an entry that is missing either half of its identity", async () => {
         const { transport } = stub({
             "/api/altinn-app": [
-                { appId: "fa-v5", mainFormId: "FA" },
-                { appId: "no-form-id" },
+                { appId: "dibk/fa-v5", org: "dibk", appName: "fa-v5", mainFormId: "FA" },
+                { appId: "dibk/no-form-id" },
                 { mainFormId: "NO-APP" },
                 { appId: "", mainFormId: "EMPTY" },
-                { appId: "blank-form-id", mainFormId: "" },
+                { appId: "dibk/blank-form-id", mainFormId: "" },
                 { appId: 7, mainFormId: "NUMBER" },
                 null,
                 "an app, apparently"
@@ -105,7 +161,7 @@ describe("fetchApps", () => {
 
         assert.deepEqual(
             (await client.fetchApps()).map((app) => app.appId),
-            ["fa-v5"]
+            ["dibk/fa-v5"]
         );
     });
 
@@ -121,63 +177,111 @@ describe("fetchFormXml", () => {
     it("keeps the order the testmotor answers files in", async () => {
         // The ordering prefix is stripped before the files arrive, so sorting the stems would put Maksimumsversjon ahead of Minimumsversjon by accident rather than by intent.
         const { transport } = stub({
-            "/api/xml/an-v2": [
+            "/api/xml/dibk/an-v2": xmlFiles([
                 { name: "Maksimumsversjon", contents: "<a/>" },
                 { name: "Minimumsversjon", contents: "<b/>" },
                 { name: "Automatiseringskrav", contents: "<c/>" }
-            ]
+            ])
         });
         const client = createTestmotorClient({ baseUrl: HOST, fetch: transport });
 
         assert.deepEqual(
-            (await client.fetchFormXml("an-v2")).map((file) => file.name),
+            (await client.fetchFormXml("dibk/an-v2")).map((file) => file.name),
             ["Maksimumsversjon", "Minimumsversjon", "Automatiseringskrav"]
         );
     });
 
     it("drops a file with no name and one with no contents", async () => {
         const { transport } = stub({
-            "/api/xml/an-v2": [
+            "/api/xml/dibk/an-v2": xmlFiles([
                 { name: "Standard", contents: "<a/>" },
                 { name: "", contents: "<b/>" },
                 { name: "Nothing", contents: "" },
                 { name: "Missing contents" },
                 null,
                 42
-            ]
+            ])
         });
         const client = createTestmotorClient({ baseUrl: HOST, fetch: transport });
 
-        assert.deepEqual(await client.fetchFormXml("an-v2"), [{ name: "Standard", contents: "<a/>" }]);
+        assert.deepEqual(await client.fetchFormXml("dibk/an-v2"), [{ name: "Standard", contents: "<a/>" }]);
     });
 
     it("answers nothing for an app it holds no files for", async () => {
-        const { transport } = stub({});
+        const { transport } = stub({ "/api/xml/dibk/unknown-app": xmlFiles([]) });
         const client = createTestmotorClient({ baseUrl: HOST, fetch: transport });
 
-        assert.deepEqual(await client.fetchFormXml("unknown-app"), []);
+        assert.deepEqual(await client.fetchFormXml("dibk/unknown-app"), []);
     });
 
-    it("escapes an app id that would otherwise change the path", async () => {
-        const { calls, transport } = stub({});
+    it("reads the files out of the answer, whatever language it says they are in", async () => {
+        const { transport } = stub({
+            "/api/xml/dibk/an-v2": { lang: "nb", isFallback: true, files: [{ name: "Standard", contents: "<a/>" }] }
+        });
         const client = createTestmotorClient({ baseUrl: HOST, fetch: transport });
 
-        await client.fetchFormXml("../altinn-app");
-
-        assert.deepEqual(calls, [`${HOST}/api/xml/..%2Faltinn-app`]);
+        assert.deepEqual(await client.fetchFormXml("dibk/an-v2"), [{ name: "Standard", contents: "<a/>" }]);
     });
+
+    for (const [label, answer] of [
+        ["a bare list, as it did before", [{ name: "Standard", contents: "<a/>" }]],
+        ["an object without files", { lang: "nb", isFallback: false }],
+        ["files that are not a list", { lang: "nb", isFallback: false, files: { name: "Standard" } }]
+    ] as [string, unknown][]) {
+        it(`refuses ${label}, naming the URL`, async () => {
+            const { transport } = stub({ "/api/xml/dibk/an-v2": answer });
+            const client = createTestmotorClient({ baseUrl: HOST, fetch: transport });
+
+            await assert.rejects(() => client.fetchFormXml("dibk/an-v2"), /\/api\/xml\/dibk\/an-v2 did not answer an object with a list of files/);
+        });
+    }
+
+    it("refuses a null answer, naming the URL", async () => {
+        // Its own transport, since the table stub stands an empty list in for a missing answer.
+        const transport: TestmotorFetch = async () => ({ ok: true, status: 200, statusText: "OK", body: null });
+        const client = createTestmotorClient({ baseUrl: HOST, fetch: transport });
+
+        await assert.rejects(() => client.fetchFormXml("dibk/an-v2"), /\/api\/xml\/dibk\/an-v2 did not answer an object with a list of files/);
+    });
+
+    it("asks for the app under its org", async () => {
+        const { calls, transport } = stub({ "/api/xml/hb/et-v4": xmlFiles([{ name: "Husbanken", contents: "<a/>" }]) });
+        const client = createTestmotorClient({ baseUrl: HOST, fetch: transport });
+
+        assert.deepEqual(await client.fetchFormXml("hb/et-v4"), [{ name: "Husbanken", contents: "<a/>" }]);
+        assert.deepEqual(calls, [`${HOST}/api/xml/hb/et-v4`]);
+    });
+
+    it("escapes each part of an app id that would otherwise change the path", async () => {
+        const { calls, transport } = stub({ "/api/xml/di%3Fbk/fa%23v5": xmlFiles([]) });
+        const client = createTestmotorClient({ baseUrl: HOST, fetch: transport });
+
+        await client.fetchFormXml("di?bk/fa#v5");
+
+        assert.deepEqual(calls, [`${HOST}/api/xml/di%3Fbk/fa%23v5`]);
+    });
+
+    for (const appId of ["fa-v5", "dibk/fa/v5", "dibk/", "/fa-v5", "../altinn-app", "dibk/..", "./fa-v5", ""]) {
+        it(`refuses "${appId}" without asking, since it is not of the form {org}/{appName}`, async () => {
+            const { calls, transport } = stub({});
+            const client = createTestmotorClient({ baseUrl: HOST, fetch: transport });
+
+            await assert.rejects(() => client.fetchFormXml(appId), /is not an app id of the form \{org\}\/\{appName\}/);
+            assert.deepEqual(calls, []);
+        });
+    }
 });
 
 describe("fetchSubformXml", () => {
     it("refuses a file whose name a header cannot carry, naming the file, without asking for it", async () => {
         const { calls, transport } = attachmentStub(
-            { "/api/attachment/disp-v1": [attachmentType("DispensasjonssoeknadDataV1", ["Dok – 1.xml"])] },
+            { "/api/attachment/dibk/disp-v1": [attachmentType("DispensasjonssoeknadDataV1", ["Dok – 1.xml"])] },
             {}
         );
         const client = createTestmotorClient({ baseUrl: HOST, fetch: transport });
 
         await assert.rejects(
-            () => client.fetchSubformXml("disp-v1", "DispensasjonssoeknadDataV1"),
+            () => client.fetchSubformXml("dibk/disp-v1", "DispensasjonssoeknadDataV1"),
             /\(file Dok – 1\.xml\) cannot be downloaded: .*a header cannot carry this name/
         );
         assert.deepEqual(
@@ -188,16 +292,16 @@ describe("fetchSubformXml", () => {
 
     it("still asks for a file whose name is Latin-1, such as one with æ, ø or å", async () => {
         const { transport } = attachmentStub(
-            { "/api/attachment/disp-v1": [attachmentType("DispensasjonssoeknadDataV1", ["Søknad.xml"])] },
-            { "/api/attachment/disp-v1/DispensasjonssoeknadDataV1/Søknad.xml": "<soeknad/>" }
+            { "/api/attachment/dibk/disp-v1": [attachmentType("DispensasjonssoeknadDataV1", ["Søknad.xml"])] },
+            { "/api/attachment/dibk/disp-v1/DispensasjonssoeknadDataV1/Søknad.xml": "<soeknad/>" }
         );
         const client = createTestmotorClient({ baseUrl: HOST, fetch: transport });
 
-        assert.deepEqual(await client.fetchSubformXml("disp-v1", "DispensasjonssoeknadDataV1"), [{ name: "Søknad", contents: "<soeknad/>" }]);
+        assert.deepEqual(await client.fetchSubformXml("dibk/disp-v1", "DispensasjonssoeknadDataV1"), [{ name: "Søknad", contents: "<soeknad/>" }]);
     });
 
-    const LIST = "/api/attachment/disp-v1";
-    const FILE = "/api/attachment/disp-v1/DispensasjonssoeknadDataV1";
+    const LIST = "/api/attachment/dibk/disp-v1";
+    const FILE = "/api/attachment/dibk/disp-v1/DispensasjonssoeknadDataV1";
 
     it("answers that data type's predefined files, in the order they are listed, each fetched by name", async () => {
         const { calls, transport } = attachmentStub(
@@ -206,7 +310,7 @@ describe("fetchSubformXml", () => {
         );
         const client = createTestmotorClient({ baseUrl: HOST, fetch: transport });
 
-        assert.deepEqual(await client.fetchSubformXml("disp-v1", "DispensasjonssoeknadDataV1"), [
+        assert.deepEqual(await client.fetchSubformXml("dibk/disp-v1", "DispensasjonssoeknadDataV1"), [
             { name: "Dispensasjonssoeknad1", contents: "<one/>" },
             { name: "Dispensasjonssoeknad", contents: "<other/>" }
         ]);
@@ -233,12 +337,12 @@ describe("fetchSubformXml", () => {
             {
                 [`${FILE}/Stor.XML`]: "<stor/>",
                 [`${FILE}/Liten.xml`]: "<liten/>",
-                "/api/attachment/disp-v1/GjenpartNabovarselDataV3/GjenpartNabovarselV3.xml": "<gjenpart/>"
+                "/api/attachment/dibk/disp-v1/GjenpartNabovarselDataV3/GjenpartNabovarselV3.xml": "<gjenpart/>"
             }
         );
         const client = createTestmotorClient({ baseUrl: HOST, fetch: transport });
 
-        assert.deepEqual(await client.fetchSubformXml("disp-v1", "DispensasjonssoeknadDataV1"), [
+        assert.deepEqual(await client.fetchSubformXml("dibk/disp-v1", "DispensasjonssoeknadDataV1"), [
             { name: "Stor", contents: "<stor/>" },
             { name: "Liten", contents: "<liten/>" }
         ]);
@@ -257,9 +361,9 @@ describe("fetchSubformXml", () => {
         );
         const client = createTestmotorClient({ baseUrl: HOST, fetch: transport });
 
-        assert.deepEqual(await client.fetchSubformXml("disp-v1", "DispensasjonssoeknadDataV1"), []);
-        assert.deepEqual(await client.fetchSubformXml("disp-v1", "GjenpartNabovarselDataV3"), []);
-        assert.deepEqual(await client.fetchSubformXml("disp-v1", "GjennomfoeringsplanDataV7"), []);
+        assert.deepEqual(await client.fetchSubformXml("dibk/disp-v1", "DispensasjonssoeknadDataV1"), []);
+        assert.deepEqual(await client.fetchSubformXml("dibk/disp-v1", "GjenpartNabovarselDataV3"), []);
+        assert.deepEqual(await client.fetchSubformXml("dibk/disp-v1", "GjennomfoeringsplanDataV7"), []);
         assert.equal(calls.length, 1, "nothing to download, and the list itself is asked for once");
     });
 
@@ -272,7 +376,7 @@ describe("fetchSubformXml", () => {
         const client = createTestmotorClient({ baseUrl: HOST, fetch: transport });
 
         assert.deepEqual(
-            (await client.fetchSubformXml("disp-v1", "DispensasjonssoeknadDataV1")).map((file) => file.name),
+            (await client.fetchSubformXml("dibk/disp-v1", "DispensasjonssoeknadDataV1")).map((file) => file.name),
             ["dispensasjonssoeknad-1", "Dispensasjonssoeknad1"]
         );
     });
@@ -284,7 +388,7 @@ describe("fetchSubformXml", () => {
         );
         const client = createTestmotorClient({ baseUrl: HOST, fetch: transport });
 
-        assert.deepEqual(await client.fetchSubformXml("disp-v1", "DispensasjonssoeknadDataV1"), [{ name: "Full", contents: "<full/>" }]);
+        assert.deepEqual(await client.fetchSubformXml("dibk/disp-v1", "DispensasjonssoeknadDataV1"), [{ name: "Full", contents: "<full/>" }]);
     });
 
     it("fails, naming the file, when a download fails", async () => {
@@ -296,7 +400,7 @@ describe("fetchSubformXml", () => {
         const client = createTestmotorClient({ baseUrl: HOST, fetch: transport });
 
         await assert.rejects(
-            () => client.fetchSubformXml("disp-v1", "DispensasjonssoeknadDataV1"),
+            () => client.fetchSubformXml("dibk/disp-v1", "DispensasjonssoeknadDataV1"),
             /DispensasjonssoeknadDataV1 \(file Mangler\.xml\) answered 404 Not Found: \{"message":"Fant ikke vedlegg"\}/
         );
     });
@@ -309,23 +413,32 @@ describe("fetchSubformXml", () => {
         const client = createTestmotorClient({ baseUrl: HOST, fetch: transport });
 
         await assert.rejects(
-            () => client.fetchSubformXml("disp-v1", "DispensasjonssoeknadDataV1"),
+            () => client.fetchSubformXml("dibk/disp-v1", "DispensasjonssoeknadDataV1"),
             /\(file A\.xml\) did not answer the file as text/
         );
     });
 
     it("escapes an app id and a data type that would otherwise change the path", async () => {
         const { calls, transport } = attachmentStub(
-            { "/api/attachment/..%2Fxml": [attachmentType("a/b", ["A.xml"])] },
-            { "/api/attachment/..%2Fxml/a%2Fb/A.xml": "<a/>" }
+            { "/api/attachment/di%3Fbk/x%23ml": [attachmentType("a/b", ["A.xml"])] },
+            { "/api/attachment/di%3Fbk/x%23ml/a%2Fb/A.xml": "<a/>" }
         );
         const client = createTestmotorClient({ baseUrl: HOST, fetch: transport });
 
-        assert.deepEqual(await client.fetchSubformXml("../xml", "a/b"), [{ name: "A", contents: "<a/>" }]);
+        assert.deepEqual(await client.fetchSubformXml("di?bk/x#ml", "a/b"), [{ name: "A", contents: "<a/>" }]);
         assert.deepEqual(
             calls.map((call) => call.path),
-            ["/api/attachment/..%2Fxml", "/api/attachment/..%2Fxml/a%2Fb"]
+            ["/api/attachment/di%3Fbk/x%23ml", "/api/attachment/di%3Fbk/x%23ml/a%2Fb"]
         );
+    });
+
+    it("refuses an app id that is not of the form {org}/{appName} without asking", async () => {
+        const { calls, transport } = attachmentStub({}, {});
+        const client = createTestmotorClient({ baseUrl: HOST, fetch: transport });
+
+        await assert.rejects(() => client.fetchSubformXml("disp-v1", "DispensasjonssoeknadDataV1"), /"disp-v1" is not an app id/);
+        await assert.rejects(() => client.fetchSubformXml("../xml", "DispensasjonssoeknadDataV1"), /"\.\.\/xml" is not an app id/);
+        assert.deepEqual(calls, []);
     });
 
     it("downloads no more than four files at a time, and still answers them in the order they are listed", async () => {
@@ -348,7 +461,7 @@ describe("fetchSubformXml", () => {
         };
         const client = createTestmotorClient({ baseUrl: HOST, fetch: slowTransport });
 
-        const files = await client.fetchSubformXml("disp-v1", "DispensasjonssoeknadDataV1");
+        const files = await client.fetchSubformXml("dibk/disp-v1", "DispensasjonssoeknadDataV1");
 
         assert.equal(mostInFlight, 4);
         assert.deepEqual(
@@ -363,7 +476,7 @@ describe("fetchSubformXml", () => {
         const client = createTestmotorClient({ baseUrl: HOST, fetch: transport });
 
         await assert.rejects(
-            () => client.fetchSubformXml("disp-v1", "DispensasjonssoeknadDataV1"),
+            () => client.fetchSubformXml("dibk/disp-v1", "DispensasjonssoeknadDataV1"),
             /lists 101 files, more than the 100 a subform is read with/
         );
         assert.deepEqual(
@@ -380,7 +493,7 @@ describe("fetchSubformXml", () => {
         );
 
         assert.equal(
-            (await createTestmotorClient({ baseUrl: HOST, fetch: transport }).fetchSubformXml("disp-v1", "DispensasjonssoeknadDataV1")).length,
+            (await createTestmotorClient({ baseUrl: HOST, fetch: transport }).fetchSubformXml("dibk/disp-v1", "DispensasjonssoeknadDataV1")).length,
             100
         );
     });
@@ -399,27 +512,27 @@ describe("reusing answers", () => {
 
     it("keeps each app's files apart", async () => {
         const { calls, transport } = stub({
-            "/api/xml/fa-v3": [{ name: "v3", contents: "<a/>" }],
-            "/api/xml/fa-v5": [{ name: "v5", contents: "<b/>" }]
+            "/api/xml/dibk/fa-v3": xmlFiles([{ name: "v3", contents: "<a/>" }]),
+            "/api/xml/dibk/fa-v5": xmlFiles([{ name: "v5", contents: "<b/>" }])
         });
         const client = createTestmotorClient({ baseUrl: HOST, fetch: transport });
 
-        assert.equal((await client.fetchFormXml("fa-v3"))[0]?.name, "v3");
-        assert.equal((await client.fetchFormXml("fa-v5"))[0]?.name, "v5");
+        assert.equal((await client.fetchFormXml("dibk/fa-v3"))[0]?.name, "v3");
+        assert.equal((await client.fetchFormXml("dibk/fa-v5"))[0]?.name, "v5");
         assert.equal(calls.length, 2);
     });
 
     it("reuses each subform file by its name, though they all share one URL", async () => {
-        const list = "/api/attachment/disp-v1";
-        const file = "/api/attachment/disp-v1/DispensasjonssoeknadDataV1";
+        const list = "/api/attachment/dibk/disp-v1";
+        const file = "/api/attachment/dibk/disp-v1/DispensasjonssoeknadDataV1";
         const { calls, transport } = attachmentStub(
             { [list]: [attachmentType("DispensasjonssoeknadDataV1", ["A.xml", "B.xml"])] },
             { [`${file}/A.xml`]: "<a/>", [`${file}/B.xml`]: "<b/>" }
         );
         const client = createTestmotorClient({ baseUrl: HOST, fetch: transport });
 
-        const first = await client.fetchSubformXml("disp-v1", "DispensasjonssoeknadDataV1");
-        const second = await client.fetchSubformXml("disp-v1", "DispensasjonssoeknadDataV1");
+        const first = await client.fetchSubformXml("dibk/disp-v1", "DispensasjonssoeknadDataV1");
+        const second = await client.fetchSubformXml("dibk/disp-v1", "DispensasjonssoeknadDataV1");
 
         assert.deepEqual(
             first.map((f) => f.contents),
@@ -544,7 +657,7 @@ describe("where the testmotor lives", () => {
         let host = "https://first.example";
         const transport: TestmotorFetch = async (url) => {
             calls.push(url);
-            return { ok: true, status: 200, statusText: "OK", body: [{ appId: new URL(url).origin, mainFormId: "A" }] };
+            return { ok: true, status: 200, statusText: "OK", body: [{ appId: `dibk/${new URL(url).hostname}`, mainFormId: "A" }] };
         };
         const client = createTestmotorClient({ baseUrl: () => host, fetch: transport });
 
@@ -555,7 +668,7 @@ describe("where the testmotor lives", () => {
         assert.deepEqual(calls, ["https://first.example/api/altinn-app", "https://second.example/api/altinn-app"]);
         assert.deepEqual(
             apps.map((app) => app.appId),
-            ["https://second.example"]
+            ["dibk/second.example"]
         );
     });
 
@@ -661,14 +774,16 @@ describe("the built-in transport's timeout", () => {
 });
 
 describe("the built-in transport's size limit", () => {
-    const appsJson = JSON.stringify([{ appId: "fa-v5", mainFormId: "FA" }]);
+    const appsJson = JSON.stringify([{ appId: "dibk/fa-v5", org: "dibk", appName: "fa-v5", mainFormId: "FA" }]);
 
     // A caller's tests may put a plain object with only text() in place of the global fetch, as
     // altinn-studio-custom-components-api's do. 1.2.2 read those, and 1.3.0 failed on the missing headers.
     it("reads a stand-in for Response that has nothing but text()", async () => {
         globalThis.fetch = (async () => ({ ok: true, status: 200, statusText: "OK", text: async () => appsJson })) as unknown as typeof fetch;
 
-        assert.deepEqual(await createTestmotorClient({ baseUrl: HOST }).fetchApps(), [{ appId: "fa-v5", mainFormId: "FA" }]);
+        assert.deepEqual(await createTestmotorClient({ baseUrl: HOST }).fetchApps(), [
+            { appId: "dibk/fa-v5", org: "dibk", appName: "fa-v5", mainFormId: "FA" }
+        ]);
     });
 
     it("reads a stand-in that has headers but no stream to count", async () => {
@@ -680,7 +795,9 @@ describe("the built-in transport's size limit", () => {
             text: async () => appsJson
         })) as unknown as typeof fetch;
 
-        assert.deepEqual(await createTestmotorClient({ baseUrl: HOST }).fetchApps(), [{ appId: "fa-v5", mainFormId: "FA" }]);
+        assert.deepEqual(await createTestmotorClient({ baseUrl: HOST }).fetchApps(), [
+            { appId: "dibk/fa-v5", org: "dibk", appName: "fa-v5", mainFormId: "FA" }
+        ]);
     });
 
     it("refuses a body whose declared length is over the limit, without reading it", async () => {
@@ -729,11 +846,11 @@ describe("the built-in transport's size limit", () => {
         globalThis.fetch = (async () => new Response(appsJson, { status: 200 })) as typeof fetch;
         const client = createTestmotorClient({ baseUrl: HOST, maxBodyBytes: new TextEncoder().encode(appsJson).byteLength });
 
-        assert.deepEqual(await client.fetchApps(), [{ appId: "fa-v5", mainFormId: "FA" }]);
+        assert.deepEqual(await client.fetchApps(), [{ appId: "dibk/fa-v5", org: "dibk", appName: "fa-v5", mainFormId: "FA" }]);
     });
 
     it("keeps a character whose bytes arrive in two chunks", async () => {
-        const bytes = new TextEncoder().encode(JSON.stringify([{ appId: "føre-v1", mainFormId: "FØ" }]));
+        const bytes = new TextEncoder().encode(JSON.stringify([{ appId: "dibk/føre-v1", mainFormId: "FØ" }]));
         const split = bytes.indexOf(0xc3) + 1; // between the two bytes of the first ø
         globalThis.fetch = (async () =>
             new Response(
@@ -747,7 +864,9 @@ describe("the built-in transport's size limit", () => {
                 { status: 200 }
             )) as typeof fetch;
 
-        assert.deepEqual(await createTestmotorClient({ baseUrl: HOST }).fetchApps(), [{ appId: "føre-v1", mainFormId: "FØ" }]);
+        assert.deepEqual(await createTestmotorClient({ baseUrl: HOST }).fetchApps(), [
+            { appId: "dibk/føre-v1", org: "dibk", appName: "føre-v1", mainFormId: "FØ" }
+        ]);
     });
 
     it("has a limit by default", async () => {
@@ -761,7 +880,9 @@ describe("the built-in transport's size limit", () => {
     it("reads whatever arrives for a limit of zero", async () => {
         globalThis.fetch = (async () => new Response(appsJson, { status: 200, headers: { "content-length": "999999999" } })) as typeof fetch;
 
-        assert.deepEqual(await createTestmotorClient({ baseUrl: HOST, maxBodyBytes: 0 }).fetchApps(), [{ appId: "fa-v5", mainFormId: "FA" }]);
+        assert.deepEqual(await createTestmotorClient({ baseUrl: HOST, maxBodyBytes: 0 }).fetchApps(), [
+            { appId: "dibk/fa-v5", org: "dibk", appName: "fa-v5", mainFormId: "FA" }
+        ]);
     });
 });
 
@@ -801,16 +922,19 @@ describe("the transport it falls back on", () => {
         }) as typeof fetch;
         const client = createTestmotorClient({ baseUrl: HOST });
 
-        assert.deepEqual(await client.fetchSubformXml("disp-v1", "DispensasjonssoeknadDataV1"), [
+        assert.deepEqual(await client.fetchSubformXml("dibk/disp-v1", "DispensasjonssoeknadDataV1"), [
             { name: "Dispensasjonssoeknad1", contents: "<dispensasjonssoeknad/>" }
         ]);
         assert.deepEqual(seen, [null, "Dispensasjonssoeknad1.xml"]);
     });
 
     it("reads a JSON body", async () => {
-        globalThis.fetch = (async () => new Response(JSON.stringify([{ appId: "fa-v5", mainFormId: "FA" }]), { status: 200 })) as typeof fetch;
+        globalThis.fetch = (async () =>
+            new Response(JSON.stringify([{ appId: "dibk/fa-v5", org: "dibk", appName: "fa-v5", mainFormId: "FA" }]), {
+                status: 200
+            })) as typeof fetch;
         const client = createTestmotorClient({ baseUrl: HOST });
 
-        assert.deepEqual(await client.fetchApps(), [{ appId: "fa-v5", mainFormId: "FA" }]);
+        assert.deepEqual(await client.fetchApps(), [{ appId: "dibk/fa-v5", org: "dibk", appName: "fa-v5", mainFormId: "FA" }]);
     });
 });

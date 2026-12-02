@@ -5,18 +5,24 @@
  *
  * Four endpoints are used, all open, none carrying a token:
  *
- *     GET {baseUrl}/api/altinn-app                        the apps it holds data for, and each one's main form data type
- *     GET {baseUrl}/api/xml/{appId}                       that app's example files, contents and all
- *     GET {baseUrl}/api/attachment/{appId}                that app's attachment types, each with the names of its predefined files
- *     GET {baseUrl}/api/attachment/{appId}/{dataType}     one predefined file, named by a `fileName` request header, answered as the file itself
+ *     GET {baseUrl}/api/altinn-app                                the apps it holds data for, and each one's main form data type
+ *     GET {baseUrl}/api/xml/{org}/{appName}                       that app's example files, contents and all, as `{ lang, isFallback, files }`
+ *     GET {baseUrl}/api/attachment/{org}/{appName}                that app's attachment types, each with the names of its predefined files
+ *     GET {baseUrl}/api/attachment/{org}/{appName}/{dataType}     one predefined file, named by a `fileName` request header, answered as the file itself
+ *
+ * An app is identified the way Altinn identifies it, `{org}/{appName}`, since the same app name can be held under more than one org (`dibk/et-v4` and `hb/et-v4`).
  *
  * Subforms are attachments as far as the testmotor is concerned, filed under the subform's data type. The download endpoint needs the `fileName` header: without it the testmotor answers 500 with a misleading complaint about a missing folder, and with a name it does not hold it answers 404 naming the data type rather than the file.
  */
 
 /** An app the testmotor holds example data for. */
 export interface TestmotorApp {
-    /** The app the example data belongs to, e.g. "fa-v5". Without the owner prefix. */
+    /** The app the example data belongs to, as Altinn names it: `{org}/{appName}`, e.g. "dibk/fa-v5". This is what the other methods take. */
     appId: string;
+    /** The org part of `appId`, e.g. "dibk". */
+    org: string;
+    /** The app name part of `appId`, e.g. "fa-v5". Not unique on its own: "dibk/et-v4" and "hb/et-v4" are different apps. */
+    appName: string;
     /**
      * Altinn data type id of the app's main form, e.g. "FA".
      *
@@ -93,12 +99,18 @@ export interface TestmotorClient {
     readonly configured: boolean;
     /** The apps the testmotor holds example data for, in the order it answers them. */
     fetchApps(): Promise<TestmotorApp[]>;
-    /** One app's example form files, in the order the testmotor answers them. Empty when it holds none. */
+    /**
+     * One app's example form files, in the order the testmotor answers them. Empty when it holds none.
+     *
+     * `appId` is `{org}/{appName}`, as `fetchApps` answers it. Anything else is refused without a request.
+     */
     fetchFormXml(appId: string): Promise<TestmotorXmlFile[]>;
     /**
      * One subform's predefined example files as one app holds them, in the order the testmotor lists them. Empty when the app holds none for that data type.
      *
      * The app matters, not only the data type: the same subform can hold different files under different apps. Files with identical contents under different names are all answered, as the testmotor lists them.
+     *
+     * `appId` is `{org}/{appName}`, as for `fetchFormXml`.
      */
     fetchSubformXml(appId: string, dataType: string): Promise<TestmotorXmlFile[]>;
     /** Forgets everything read so far. Only tests need this. */
@@ -272,6 +284,32 @@ function stringField(entry: unknown, name: string): string | null {
     return typeof value === "string" && value !== "" ? value : null;
 }
 
+/**
+ * An app id split into its org and app name, or null when it is not of the form `{org}/{appName}`.
+ *
+ * Both parts must be there, and neither may be `.` or `..`. Each part is encoded on its own when it goes into a path, which keeps any other character from changing the path, but a dot segment is left alone by encoding and would still be resolved by the host.
+ */
+function splitAppId(appId: string): { org: string; appName: string } | null {
+    const parts = appId.split("/");
+    if (parts.length !== 2 || parts.some((part) => part === "" || part === "." || part === "..")) {
+        return null;
+    }
+    return { org: parts[0]!, appName: parts[1]! };
+}
+
+/** The path segment `{org}/{appName}` for an app id, each part encoded, or null when the id is not of that form. */
+function appIdPath(appId: string): string | null {
+    const parts = splitAppId(appId);
+    return parts ? `${encodeURIComponent(parts.org)}/${encodeURIComponent(parts.appName)}` : null;
+}
+
+/** The refusal for an app id that is not of the form `{org}/{appName}`. Nothing is asked for: the testmotor would answer a 404 or another app's data. */
+function notAnAppId(appId: string): Promise<never> {
+    return Promise.reject(
+        new Error(`"${appId}" is not an app id of the form {org}/{appName}, e.g. "dibk/fa-v5", so the testmotor was not asked for it.`)
+    );
+}
+
 /** A short, quotable rendering of whatever came back with a failed request. */
 function describeBody(body: unknown): string {
     if (body === undefined || body === null || body === "") {
@@ -366,6 +404,21 @@ export function createTestmotorClient(options: TestmotorClientOptions): Testmoto
         });
     }
 
+    /**
+     * The files one app's example endpoint answers.
+     *
+     * The testmotor answers them wrapped, as `{ lang, isFallback, files }`, since it can serve a form's examples in Bokmål or Nynorsk. No `lang` is sent, so they are the Bokmål ones, and only the files are read.
+     */
+    function getXmlFiles(path: string): Promise<unknown[]> {
+        return cached(path, path, undefined, (url, body) => {
+            const files = typeof body === "object" && body !== null ? (body as { files?: unknown }).files : undefined;
+            if (!Array.isArray(files)) {
+                throw new Error(`${url} did not answer an object with a list of files.`);
+            }
+            return files;
+        });
+    }
+
     /** One predefined file, named by the header the testmotor tells its files apart by. */
     function getFile(path: string, fileName: string): Promise<string> {
         // A header value is bytes, and fetch refuses a character above U+00FF before anything is sent, with an error that reads like the host was unreachable. No file on the testmotor has such a name today (checked 2026-10-06, all 535 are ASCII), so this only makes the failure say what it is.
@@ -396,8 +449,10 @@ export function createTestmotorClient(options: TestmotorClientOptions): Testmoto
             for (const entry of body) {
                 const appId = stringField(entry, "appId");
                 const mainFormId = stringField(entry, "mainFormId");
-                if (appId !== null && mainFormId !== null) {
-                    apps.push({ appId, mainFormId });
+                // The org and the app name are read off the id rather than off their own fields, so the three cannot disagree, and an id the other methods would refuse is not offered.
+                const parts = appId === null ? null : splitAppId(appId);
+                if (appId !== null && parts !== null && mainFormId !== null) {
+                    apps.push({ appId, ...parts, mainFormId });
                 }
             }
             return apps;
@@ -405,7 +460,11 @@ export function createTestmotorClient(options: TestmotorClientOptions): Testmoto
 
         async fetchFormXml(appId: string) {
             // Deliberately not sorted. The share orders the files by a numeric prefix that has already been stripped by the time they arrive, so sorting the stems would put "Maksimumsversjon" ahead of "Minimumsversjon" by accident rather than by intent. The order they arrive in is the share's own, and the same order the testmotor's own interface offers.
-            const body = await getList(`/api/xml/${encodeURIComponent(appId)}`);
+            const path = appIdPath(appId);
+            if (path === null) {
+                return notAnAppId(appId);
+            }
+            const body = await getXmlFiles(`/api/xml/${path}`);
             // A file with no name cannot be labelled or selected, and one with no contents has nothing to convert, so neither is worth carrying further.
             const files: TestmotorXmlFile[] = [];
             for (const entry of body) {
@@ -419,7 +478,11 @@ export function createTestmotorClient(options: TestmotorClientOptions): Testmoto
         },
 
         async fetchSubformXml(appId: string, dataType: string) {
-            const appPath = `/api/attachment/${encodeURIComponent(appId)}`;
+            const path = appIdPath(appId);
+            if (path === null) {
+                return notAnAppId(appId);
+            }
+            const appPath = `/api/attachment/${path}`;
             const types = await getList(appPath);
             const type = types.find((entry) => stringField(entry, "id") === dataType);
             const predefined = (type as { predefined?: unknown } | undefined)?.predefined;

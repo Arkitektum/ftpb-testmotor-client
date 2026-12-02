@@ -6,7 +6,9 @@ Reads example form data from the FtPB testmotor: which apps it holds data for, e
 
 The testmotor serves the example data the DIBK test team maintains, and stamps the date fields a form cares about with a date some days ahead on every request. Main form examples are read over HTTP for that reason, since a committed copy goes stale once its dates fall out of range.
 
-Subform examples are filed per app, as predefined attachments under the subform's data type, and the same subform can hold different files under different apps (`DispensasjonssoeknadDataV1` does under `disp-v1` and `fts-v1`). Ask for them by app and data type together.
+Subform examples are filed per app, as predefined attachments under the subform's data type, and the same subform can hold different files under different apps (`DispensasjonssoeknadDataV1` does under `dibk/disp-v1` and `dibk/fts-v1`). Ask for them by app and data type together.
+
+An app is named the way Altinn names it, `{org}/{appName}`, because the same app name can be held under more than one org (`dibk/et-v4` and `hb/et-v4`).
 
 It is published in both ESM and CommonJS builds, with TypeScript declarations.
 
@@ -72,8 +74,8 @@ import { createTestmotorClient } from "@arkitektum/ftpb-testmotor-client";
 const testmotor = createTestmotorClient({ baseUrl: process.env.TESTMOTOR_URL });
 
 const apps = await testmotor.fetchApps();
-const files = await testmotor.fetchFormXml("fa-v5");
-const subformFiles = await testmotor.fetchSubformXml("disp-v1", "DispensasjonssoeknadDataV1");
+const files = await testmotor.fetchFormXml("dibk/fa-v5");
+const subformFiles = await testmotor.fetchSubformXml("dibk/disp-v1", "DispensasjonssoeknadDataV1");
 ```
 
 `baseUrl` may be a function instead of a string, in which case it is read on every request. Use that when the value comes from the environment and `dotenv` has to run first, or when a test moves the host between cases. An empty base URL switches the client off: `configured` is false and every request rejects.
@@ -110,7 +112,7 @@ The body of a download has to be the whole file. If your HTTP layer shortens tex
 | Export                                                                                                                                         | Kind     | Purpose                                                                                                                                               |
 | ---------------------------------------------------------------------------------------------------------------------------------------------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `createTestmotorClient(options)`                                                                                                               | function | Creates a client. Options are `baseUrl`, and optionally `fetch`, `cacheTtlMs`, `timeoutMs` and `maxBodyBytes`.                                        |
-| `client.fetchApps()`                                                                                                                           | method   | The apps the testmotor holds example data for, in the order it answers them.                                                                          |
+| `client.fetchApps()`                                                                                                                           | method   | The apps the testmotor holds example data for, in the order it answers them, each with its `appId`, `org`, `appName` and `mainFormId`.                |
 | `client.fetchFormXml(appId)`                                                                                                                   | method   | One app's example files, in the order the testmotor answers them. Empty when it holds none.                                                           |
 | `client.fetchSubformXml(appId, dataType)`                                                                                                      | method   | One subform's predefined XML files as that app holds them, in the order the testmotor lists them, named without the `.xml`. Empty when it holds none. |
 | `client.configured`                                                                                                                            | property | Whether a base URL is set at all. False means the testmotor is switched off.                                                                          |
@@ -122,11 +124,13 @@ The body of a download has to be the whole file. If your HTTP layer shortens tex
 
 ## Behaviour
 
-Files are answered in the order the testmotor lists them, which is the share's own order. Main form file names arrive with their numeric ordering prefix and extension already stripped by the testmotor, and subform file names have their `.xml` stripped by the client, so both read as bare stems.
+Files are answered in the order the testmotor lists them, which is the share's own order. Main form files are the Bokmål ones: the testmotor can serve Nynorsk examples for some apps, but this client does not ask for them. Main form file names arrive with their numeric ordering prefix and extension already stripped by the testmotor, and subform file names have their `.xml` stripped by the client, so both read as bare stems.
 
-Entries the client cannot use are dropped: an app missing its `appId` or `mainFormId`, and a file missing its name or contents. For subforms only predefined files ending in `.xml` are read. Files with identical contents under different names are all answered.
+Entries the client cannot use are dropped: an app missing its `mainFormId`, or whose `appId` is missing or not of the form `{org}/{appName}`, and a file missing its name or contents. An app's `org` and `appName` are read off its `appId`, so the three always agree. For subforms only predefined files ending in `.xml` are read. Files with identical contents under different names are all answered.
 
-`mainFormId` is not unique (`fa-v3` and `fa-v5` are both filed under `FA` and hold different files), so identify example data by `appId`.
+`mainFormId` is not unique (`fa-v3` and `fa-v5` are both filed under `FA` and hold different files), so identify example data by `appId`. The app name is not unique either (`dibk/et-v4` and `hb/et-v4`), so `appId` includes the org.
+
+`fetchFormXml` and `fetchSubformXml` take the `appId` as `fetchApps` answers it. An id that is not of the form `{org}/{appName}`, a bare `fa-v5` among them, is refused without a request rather than answered as an app with no files.
 
 ### Caching
 
